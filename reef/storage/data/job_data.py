@@ -260,7 +260,7 @@ def parse_job_header(text: str, directory: Path) -> WrittenJobData:
 
 
 def sample_text(entry: Mapping[str, object], *, sort_keys: bool) -> str:
-    """Encode a row in insertion order for serial writes or digest order for batches."""
+    """Encode a job data row as compact JSON, with keys in insertion order or sorted."""
     return json.dumps(entry, sort_keys=sort_keys, allow_nan=False, separators=(",", ":"))
 
 
@@ -367,9 +367,9 @@ def write_job_data_batches(batches: SampleBatches, directory: Path, workers: int
 
     ``workers`` threads read and encode batches at once. A thread writes the lines of its batch to ``samples.jsonl``
     and adds them to the key after the thread of the batch before; it holds its batch until then, so at most
-    ``workers`` batches are in memory. A line is the JSON of ``sample_line`` with sorted keys, so that a line without
-    its newline is its ``key_encoding``, and the key is the ``job_data_key`` of the samples, whatever the batches and
-    ``workers``.
+    ``workers`` batches are in memory. A line is the JSON of ``sample_line`` with keys in insertion order. The key
+    still adds each line's ``key_encoding``, with sorted keys, so it is the ``job_data_key`` of the samples, whatever
+    the batches and ``workers``.
 
     The function writes a sibling temporary directory and renames it, so a reader never sees part of a directory.
     ``ValueError`` for a ``workers`` that is not a positive int, for rows of both kinds of samples, and for a task
@@ -395,7 +395,7 @@ def write_job_data_batches(batches: SampleBatches, directory: Path, workers: int
         try:
             if failed:
                 return
-            lines: list[bytes] = []
+            lines: list[tuple[bytes, bytes]] = []
             kinds: set[SampleKind] = set()
             samples = batches.read_batch(index)
             repeats = batches.read_repeats(index) or (1,) * len(samples)
@@ -405,7 +405,7 @@ def write_job_data_batches(batches: SampleBatches, directory: Path, workers: int
                 entry = sample_line(row.sample)
                 if row.repeat > 1:
                     entry[REPEAT_KEY] = row.repeat
-                lines.append(sample_text(entry, sort_keys=True).encode())
+                lines.append((sample_text(entry, sort_keys=False).encode(), key_encoding(entry)))
             with turn:
                 turn.wait_for(lambda: failed or next_index == index)
                 if failed:
@@ -414,8 +414,8 @@ def write_job_data_batches(batches: SampleBatches, directory: Path, workers: int
                     kinds.add(kind)
                 if len(kinds) > 1:
                     raise ValueError(f"job data at {directory} holds both trajectories and tasks")
-                for line in lines:
-                    digest.update(line)
+                for line, encoded in lines:
+                    digest.update(encoded)
                     lines_file.write(line + b"\n")
                 line_count += len(lines)
                 sample_count += sum(repeats)

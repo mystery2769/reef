@@ -552,6 +552,58 @@ def test_a_job_with_an_image_can_repeat_a_trajectory(tmp_path):
     assert len(read_job_data(tmp_path / "job", ()).samples) == 3
 
 
+def test_job_data_batches_keep_key_order_and_the_canonical_key(tmp_path):
+    sample = TrajectorySample(
+        {
+            "schema_version": "ATIF-v1.7",
+            "agent": {
+                "name": "fixture",
+                "version": "1",
+                "tool_definitions": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "description": "Write a file.",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                            },
+                        },
+                    }
+                ],
+            },
+            "steps": [
+                {"step_id": 1, "source": "user", "message": "go"},
+                {
+                    "step_id": 2,
+                    "source": "agent",
+                    "message": "",
+                    "tool_calls": [
+                        {
+                            "tool_call_id": "c",
+                            "function_name": "write_file",
+                            "arguments": {"path": "a.py", "content": "x = 1"},
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+    data = JobData("s:data:1", (sample,))
+    written = write_job_data_batches(FixedBatches(((sample,),)), tmp_path / "job", workers=1)
+    line = (tmp_path / "job" / SAMPLES_FILE).read_text().splitlines()[0]
+    parsed = json.loads(line)
+    function = parsed["trajectory"]["agent"]["tool_definitions"][0]["function"]
+    assert list(function) == ["name", "description", "parameters"]
+    assert list(parsed["trajectory"]["steps"][1]["tool_calls"][0]["arguments"]) == ["path", "content"]
+    assert written.key == job_data_key(data)
+    assert json.loads((tmp_path / "job" / JOB_FILE).read_text())["key"] == written.key
+    # Two jobs that differ only in key order share the canonical key.
+    reordered = TrajectorySample(json.loads(json.dumps(sample.trajectory, sort_keys=True)))
+    assert job_data_key(JobData("other", (reordered,))) == written.key
+
+
 def test_the_reference_of_a_job_names_the_modalities_of_its_data(tmp_path):
     reader = LocalJobData(tmp_path)
     assert JobData("d", (image_trajectory("text"), image_trajectory([IMAGE]))).modalities == {"text", "image"}
