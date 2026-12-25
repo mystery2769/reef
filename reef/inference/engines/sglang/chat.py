@@ -102,6 +102,19 @@ class SGLangGenerateClient(NativeGenerateClient):
             if not isinstance(extra, Mapping):
                 raise ValueError("sglang_sampling_params must be an object")
             sampling.update(extra)
+        # SGLang drops special tokens unless the request says otherwise. Tool parsers look for markers such as
+        # Mistral's ``[TOOL_CALLS]``, which some tokenizers mark special, so keep those tokens when this request
+        # will parse tool calls. A client or ``sglang_sampling_params`` value still wins.
+        tools = request.get("tools")
+        extra_sets_skip = isinstance(extra, Mapping) and "skip_special_tokens" in extra
+        if (
+            isinstance(tools, list)
+            and tools
+            and request.get("tool_choice") != "none"
+            and "skip_special_tokens" not in request
+            and not extra_sets_skip
+        ):
+            sampling["skip_special_tokens"] = False
         return sampling
 
     def payload(

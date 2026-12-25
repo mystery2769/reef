@@ -48,6 +48,25 @@ MAX_DECODE_WINDOW_TOKENS = 64
 MAX_INLINE_DECODE_TOKENS = 16
 
 
+def output_ids_without_stop_token(output_ids: list[int], tokenizer: object) -> list[int]:
+    """``output_ids`` without a trailing EOS token, when the tokenizer names one.
+
+    vLLM includes the stop token that ended the reply. Decoding with special tokens kept would otherwise append
+    that token's text. Tokenizers with no ``eos_token_id``, or with a non-integer one, keep every ID.
+    """
+    eos_token_id = getattr(tokenizer, "eos_token_id", None)
+    stop_ids: set[int] = set()
+    if isinstance(eos_token_id, int) and not isinstance(eos_token_id, bool):
+        stop_ids.add(eos_token_id)
+    elif isinstance(eos_token_id, (list, tuple)):
+        stop_ids.update(
+            token_id for token_id in eos_token_id if isinstance(token_id, int) and not isinstance(token_id, bool)
+        )
+    if output_ids and output_ids[-1] in stop_ids:
+        return output_ids[:-1]
+    return list(output_ids)
+
+
 def require_full_distribution_sampling(sampling: Mapping[str, Any]) -> None:
     """Reject top-p, top-k and min-p: vLLM reports log-probs after them, the trainer recomputes without them."""
     top_p = sampling.get("top_p")
@@ -477,6 +496,21 @@ class VLLMInferenceHandler(TokenNativeChatHandler):
             request_headers=request_headers,
         )
 
+    def decode_captured_text(self, captured: CapturedGeneration, tool_parser: object) -> str:
+        """Decode vLLM token IDs, keeping special tokens when a tool parser will read the sample."""
+        if captured.text is None and tool_parser is not None:
+            self.load_tokenizers()
+            tokenizer = self.decoding_tokenizer
+            with self.decoding_lock:
+                decoded = tokenizer.decode(
+                    output_ids_without_stop_token(captured.output_ids, tokenizer),
+                    skip_special_tokens=False,
+                )
+            if not isinstance(decoded, str):
+                raise ValueError("tokenizer decode must return text")
+            return decoded
+        return super().decode_captured_text(captured, tool_parser)
+
     async def inference_stream(
         self, artifact: InferenceArtifact, path: str, payload: dict[str, Any]
     ) -> InferenceStream:
@@ -620,4 +654,5 @@ __all__ = [
     "VLLMInferenceHandler",
     "VLLMStreamCapture",
     "VLLMToolCallParser",
+    "output_ids_without_stop_token",
 ]
