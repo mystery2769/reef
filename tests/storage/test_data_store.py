@@ -417,6 +417,62 @@ def test_harness_items_store_the_current_kind_and_its_digest(store, kind, adapte
         store.create("acme", [NewItem("tree", {**content, "source_uri": "s3://bucket/other/"}, metadata)])
 
 
+def test_a_trajectory_keeps_key_order_and_its_digest_stays_canonical(store):
+    content = {
+        "schema_version": "ATIF-v1.7",
+        "agent": {
+            "name": "fixture",
+            "version": "1",
+            "tool_definitions": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "Write a file.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+        },
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "go"},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [
+                    {
+                        "tool_call_id": "c",
+                        "function_name": "write_file",
+                        "arguments": {"path": "a.py", "content": "x = 1"},
+                    }
+                ],
+            },
+        ],
+    }
+    (made,) = store.create("acme", [NewItem("write", content, {"kind": "trajectory"})])
+    assert made.digest == json_digest(content)
+    found = store.read("acme", "write")
+    function = found.content["agent"]["tool_definitions"][0]["function"]
+    assert list(function) == ["name", "description", "parameters"]
+    assert list(function["parameters"]["properties"]) == ["path", "content"]
+    assert list(found.content["steps"][1]["tool_calls"][0]["arguments"]) == ["path", "content"]
+    with store.transaction(read_only=True) as connection:
+        stored = connection.scalar(select(store.items_table.c.content_json))
+    if stored is not None:
+        parsed = json.loads(stored)
+        assert list(parsed["agent"]["tool_definitions"][0]["function"]["parameters"]["properties"]) == [
+            "path",
+            "content",
+        ]
+        assert stored != canonical_json(content)
+    reordered = json.loads(canonical_json(content))
+    assert json_digest(reordered) == made.digest
+
+
 def test_changes_to_returned_content_and_metadata_do_not_edit_the_stored_item(store):
     item = trajectory("t", scenarios={"coding": "train"})
     (created,) = store.create("owner", [item])
