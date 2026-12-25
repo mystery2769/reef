@@ -216,7 +216,9 @@ class TrajectoryBuilder:
 
         A finished reply is replaced in the same way when the request of ``record`` resends only the start of it
         (``is_start_of_reply``): the client left before the reply ended, and a proxy between it and Reef read the
-        rest."""
+        rest. The reply stays when the request resends it with the same text, other than white space at the end, and
+        the same tool calls (``resent_reply``): a client can leave out the reasoning, and the trajectory keeps the
+        first copy."""
         stored = record.payload.get("response")
         reason = unfinished_reason(stored) if isinstance(stored, Mapping) else None
         if isinstance(stored, Mapping):
@@ -236,6 +238,12 @@ class TrajectoryBuilder:
         if shared >= asked and is_start_of_reply(request[asked:], self.last_replies, provider):
             self.entries = self.entries[: -len(self.last_replies)]
             shared = asked
+        elif shared >= asked:
+            resent = resent_reply(request[asked:], self.last_replies, provider)
+            skip = asked + len(resent)
+            if skip > shared:
+                simple.extend(simple_history_message(message) for message in request[shared:skip])
+                shared = skip
         self.entries.extend(message_entry(message, provider, copied=True) for message in request[shared:])
         if reason is not None:
             responses = [message for message in responses if has_output(message)]
@@ -368,6 +376,29 @@ def is_start_of_reply(
     if not (text or calls) or not whole_text.startswith(text.rstrip()) or whole_calls[: len(calls)] != calls:
         return False
     return len(text.rstrip()) < len(whole_text.rstrip()) or len(calls) < len(whole_calls)
+
+
+def resent_reply(
+    following: Sequence[Mapping[str, Any]], replies: Sequence[Mapping[str, Any]], provider: str
+) -> list[Mapping[str, Any]]:
+    """The agent's messages at the start of ``following`` when they resend the whole reply ``replies``.
+
+    They do when they have the same text, other than white space at the end, and the same tool calls. The other
+    fields, such as reasoning, do not count, because a client can leave them out of a reply that it kept. Empty
+    when they do not."""
+    resent = list(
+        itertools.takewhile(
+            lambda message: all(element.get("source") == "agent" for element in atif_form(message, provider)),
+            following,
+        )
+    )
+    if not replies or not resent:
+        return []
+    text, calls = said(resent, provider)
+    whole_text, whole_calls = said(replies, provider)
+    if text.rstrip() != whole_text.rstrip() or calls != whole_calls:
+        return []
+    return resent
 
 
 def has_output(message: Mapping[str, Any]) -> bool:
