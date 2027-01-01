@@ -380,6 +380,130 @@ def test_a_trajectory_holds_once_a_reply_that_the_agent_resends_with_its_reasoni
     Trajectory.model_validate(trajectory)
 
 
+def records_of(*payloads: dict) -> list[AgentRecord]:
+    return [
+        AgentRecord(f"r{index}", "s", RequestType.INFERENCE, payload, float(index))
+        for index, payload in enumerate(payloads)
+    ]
+
+
+def agent_steps(payloads: tuple[dict, ...]) -> list[dict]:
+    trajectory = make_trajectory(records_of(*payloads)).trajectory
+    Trajectory.model_validate(trajectory)
+    return [step for step in trajectory["steps"] if step["source"] == "agent"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "resent", "follow", "kept"),
+    [
+        (
+            {"role": "assistant", "content": "4", "reasoning_content": "two and two"},
+            {"role": "assistant", "content": "4"},
+            {"role": "user", "content": "Sure?"},
+            "4",
+        ),
+        (
+            {"role": "assistant", "content": "", "reasoning_content": "Read it first", "tool_calls": [READ_CALL]},
+            {"role": "assistant", "content": "", "tool_calls": [READ_CALL]},
+            {"role": "tool", "tool_call_id": "r1", "content": "file"},
+            "",
+        ),
+        (
+            {"role": "assistant", "content": "4", "reasoning_content": "two and two"},
+            {"role": "assistant", "content": "4\n"},
+            {"role": "user", "content": "Sure?"},
+            "4",
+        ),
+    ],
+    ids=["text", "tool-call", "trailing-white-space"],
+)
+def test_a_trajectory_holds_once_a_reply_that_the_agent_resends_without_its_reasoning(
+    reply: dict, resent: dict, follow: dict, kept: str
+) -> None:
+    question = {"role": "user", "content": "Read"}
+    first = {"messages": [question], "response": {"choices": [{"message": reply}]}}
+    second = {
+        "messages": [question, resent, follow],
+        "response": {"choices": [{"message": {"role": "assistant", "content": "Done"}}]},
+    }
+    agent = agent_steps((first, second))
+    assert [step["message"] for step in agent] == [kept, "Done"]
+    assert not any(step.get("is_copied_context") for step in agent)
+    assert agent[0]["reasoning_content"] == reply["reasoning_content"]
+
+
+def test_a_trajectory_holds_once_a_messages_reply_resent_without_thinking_or_a_blank_text() -> None:
+    question = {"role": "user", "content": "Read"}
+    tool = {"type": "tool_use", "id": "r1", "name": "read", "input": {"path": "a.txt"}}
+    first = {
+        "messages": [question],
+        "response": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "Read it first", "signature": "sig"},
+                {"type": "text", "text": " "},
+                tool,
+            ],
+            "stop_reason": "tool_use",
+        },
+    }
+    second = {
+        "messages": [
+            question,
+            {"role": "assistant", "content": [tool]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "r1", "content": "file"}]},
+        ],
+        "response": {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Done"}],
+            "stop_reason": "end_turn",
+        },
+    }
+    agent = agent_steps((first, second))
+    assert [step["message"] for step in agent] == [" ", "Done"]
+    assert not any(step.get("is_copied_context") for step in agent)
+    assert agent[0]["reasoning_content"] == "Read it first"
+    assert agent[0]["tool_calls"][0]["function_name"] == "read"
+
+
+@pytest.mark.parametrize(
+    "resent",
+    [
+        {"role": "assistant", "content": "five"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "r1", "type": "function", "function": {"name": "read", "arguments": '{"path": "b.txt"}'}}
+            ],
+        },
+    ],
+    ids=["other-text", "other-tool-call"],
+)
+def test_a_resent_assistant_turn_that_differs_stays_copied_context(resent: dict) -> None:
+    question = {"role": "user", "content": "Read"}
+    reply = {"role": "assistant", "content": "four", "reasoning_content": "two and two"}
+    if resent.get("tool_calls"):
+        reply = {"role": "assistant", "content": "", "reasoning_content": "Read it first", "tool_calls": [READ_CALL]}
+    first = {"messages": [question], "response": {"choices": [{"message": reply}]}}
+    follow = (
+        [{"role": "tool", "tool_call_id": "r1", "content": "file"}]
+        if resent.get("tool_calls")
+        else [{"role": "user", "content": "Sure?"}]
+    )
+    second = {
+        "messages": [question, resent, *follow],
+        "response": {"choices": [{"message": {"role": "assistant", "content": "Done"}}]},
+    }
+    agent = agent_steps((first, second))
+    assert [bool(step.get("is_copied_context")) for step in agent] == [False, True, False]
+    assert agent[0]["message"] == reply["content"]
+    assert agent[1]["message"] == (resent.get("content") or "")
+    assert agent[2]["message"] == "Done"
+
+
 def test_a_responses_call_with_a_string_input_gives_its_output_items_as_agent_steps() -> None:
     # The Responses API takes one user message as a string ``input``, so the payload has no message list.
     payload = {
