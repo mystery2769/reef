@@ -187,8 +187,8 @@ def data_tables(
     or "" for the use of the item's own ``scenarios`` metadata. Its own ``sequence`` orders the uses as they began, and a use whose split
     changes is a new row (``ItemUses.page``). ``item_sequence`` is the ``sequence`` of the used item, so
     that a query of the items that a scenario uses reads them in item order from the index ``data_item_use_by_item``.
-    ``content_json`` is the canonical JSON of a trajectory's or a
-    record's content, and NULL for a task. ``message_field`` names the message list of a record payload that the
+    ``content_json`` is the JSON of a trajectory's or a
+    record's content, with keys in the order they were given, and NULL for a task. ``message_field`` names the message list of a record payload that the
     item's trajectory node keeps (``call_shape``); the content then holds an empty payload. It is NULL for an
     item without one. ``request_type`` is a record's request type, from its content, and NULL for another kind.
     ``metadata_json`` is the item's metadata. ``data_record_node`` is the node table of ``TrajectoryNodes``,

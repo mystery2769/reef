@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -156,6 +157,60 @@ def test_a_payload_renders_back_exactly_from_valid_atif(payload: dict) -> None:
     assert steps[-1]["source"] == "agent" and steps[-1]["message"] == "Done"
     calling = next(step for step in steps if step.get("tool_calls"))
     assert calling["observation"]["results"][0]["content"] == ("file" if payload is CHAT else "ok")
+
+
+def test_chat_tools_and_call_arguments_keep_the_client_key_order() -> None:
+    payload = {
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "description": "Write a file.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                    },
+                },
+            }
+        ],
+        "response": {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "c",
+                                "type": "function",
+                                "function": {
+                                    "name": "write_file",
+                                    "arguments": '{"path":"a.py","content":"x = 1"}',
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        },
+    }
+    call = atif_call(payload)
+    assert call is not None and call.agent is not None
+    function = call.agent["tool_definitions"][0]["function"]
+    assert list(function) == ["name", "description", "parameters"]
+    assert list(function["parameters"]["properties"]) == ["path", "content"]
+    arguments = call.reply[0][0]["tool_calls"][0]["arguments"]
+    assert list(arguments) == ["path", "content"]
+    restored = provider_payload(call)
+    assert list(restored["tools"][0]["function"]) == ["name", "description", "parameters"]
+    assert list(
+        json.loads(restored["response"]["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])
+    ) == [
+        "path",
+        "content",
+    ]
 
 
 def test_private_fields_stay_in_extra_and_tools_take_the_function_schema() -> None:

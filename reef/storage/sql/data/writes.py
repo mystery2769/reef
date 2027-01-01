@@ -18,7 +18,7 @@ from sqlalchemy.engine import Connection
 from reef.core.trajectory.atif_calls import call_shape
 from reef.core.trajectory.index import ParentCandidate, RecentRequestValues, call_key
 from reef.core.work.data import check_owner
-from reef.protocol.base import ReefError, canonical_json
+from reef.protocol.base import ReefError, canonical_json, ordered_json
 from reef.storage.data.item_kinds import TaskFilesReference
 from reef.storage.data.item_writes import (
     generation_origin,
@@ -47,6 +47,13 @@ from reef.storage.sql.tables import batches
 
 #: The content bytes of the new trajectory items of one ``create`` call from which the call writes them as a segment.
 CREATE_SEGMENT_BYTES = 2**20
+
+
+def item_content_json(kind: str, content: Mapping[str, Any]) -> str:
+    """The stored JSON of an item's content. Artifact items stay canonical; other kinds keep key order."""
+    return canonical_json(content) if kind == "artifact" else ordered_json(content)
+
+
 #: The most items that one transaction of a group commit writes.
 GROUP_COMMIT_ITEMS = 200
 
@@ -140,7 +147,7 @@ class ItemWrites:
             with self.database.transaction(read_only=True) as connection:
                 existing = self.database.rows(connection, owner, item_ids, content=False)
             new = [
-                (item.item_id, canonical_json(item.content))
+                (item.item_id, item_content_json("trajectory", item.content))
                 for item, metadata, _ in prepared
                 if metadata["kind"] == "trajectory"
                 and isinstance(item.content, Mapping)
@@ -181,7 +188,9 @@ class ItemWrites:
                 "kind": metadata["kind"],
                 "digest": digest,
                 "metadata_json": canonical_json(metadata),
-                "content_json": None if content is None or place is not None else canonical_json(content),
+                "content_json": (
+                    None if content is None or place is not None else item_content_json(metadata["kind"], content)
+                ),
                 "message_field": None if shape is None else shape.message_field,
                 "request_type": (
                     content["request_type"] if content is not None and metadata["kind"] == "record" else None
@@ -244,7 +253,7 @@ class ItemWrites:
                 if item.item_id in old or item.item_id in seen:
                     raise ValueError("the new trajectory IDs must be unique and disjoint from the previous IDs")
                 seen.add(item.item_id)
-                yield item, len(canonical_json(item.content).encode("utf-8"))
+                yield item, len(item_content_json("trajectory", item.content).encode("utf-8"))
 
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as staged:
             for batch in trajectory_batches(input_sizes()):
@@ -556,7 +565,7 @@ class ItemWrites:
         digest = replaced_trajectory_digest(found, content, self.database.task_files)
         if digest == found.digest:
             return found
-        text = canonical_json(content)
+        text = item_content_json("trajectory", content)
         # Large content goes to a new segment before the transaction, as a create's does; ``maintain`` deletes the
         # segment when no row comes to use it, and the old segment line when no row uses its segment any more.
         partition = self.database.partition(owner)

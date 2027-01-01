@@ -474,8 +474,20 @@ def tool_function(tool: Mapping[str, Any], provider: str) -> dict[str, Any] | No
         inner = tool.get("function")
         if not isinstance(inner, Mapping):
             return None
-        function = {"name": inner.get("name"), "parameters": inner.get("parameters")}
-        tool = inner
+        # Chat templates print a function's keys in the order they get them. Keep the client's order.
+        function = {}
+        for key, value in inner.items():
+            if key == "parameters":
+                if value is not None:
+                    function["parameters"] = value
+            elif key == "description":
+                if isinstance(value, str):
+                    function["description"] = value
+            elif key == "name":
+                function["name"] = value
+        if "name" not in function:
+            function["name"] = inner.get("name")
+        return function
     if function["parameters"] is None:
         # A tool without parameters has none in its schema either, as a chat template expects.
         function.pop("parameters")

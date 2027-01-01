@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 from dataclasses import asdict, replace
 
@@ -11,8 +12,9 @@ from tests.support.conversations import conversation
 from reef.core.evaluation.calls import EvaluationCall, EvaluationCallSummary
 from reef.core.model_calls import CallSummary
 from reef.core.trajectory.atif import make_trajectory
+from reef.protocol.base import canonical_json
 from reef.protocol.records import AgentRecord, RequestType
-from reef.storage.data.item_kinds import copied_record
+from reef.storage.data.item_kinds import copied_record, record_digest
 from reef.storage.data.items import ScenarioArchivedError
 from reef.storage.data.local_tasks import LocalTaskFileStore
 from reef.storage.data.queries import ItemFilter
@@ -390,3 +392,68 @@ def test_trajectory_reads_use_constant_queries_and_skip_content_json(
         assert len(statements) == short_count
     finally:
         sqlalchemy.event.remove(engine, "before_cursor_execute", capture)
+
+
+def tool_call_payload() -> dict:
+    return {
+        "messages": [{"role": "user", "content": "go"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "description": "Write a file.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                    },
+                },
+            }
+        ],
+        "response": {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "c",
+                                "type": "function",
+                                "function": {
+                                    "name": "write_file",
+                                    "arguments": '{"path":"a.py","content":"x = 1"}',
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        },
+    }
+
+
+def test_a_stored_record_keeps_tool_and_argument_key_order(item_records):
+    payload = tool_call_payload()
+    record = AgentRecord.create(
+        scenario="math", request_type=RequestType.INFERENCE, payload=payload, agent_record_id="write-1", created_at=1.0
+    )
+    item_records.append(record)
+    stored = item_records.read("math", "write-1")
+    assert stored is not None
+    function = stored.payload["tools"][0]["function"]
+    assert list(function) == ["name", "description", "parameters"]
+    assert list(function["parameters"]["properties"]) == ["path", "content"]
+    arguments = stored.payload["response"]["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    parsed = arguments if isinstance(arguments, dict) else json.loads(arguments)
+    assert list(parsed) == ["path", "content"]
+    item = item_records.data.read(item_records.owner, "math/write-1")
+    assert item is not None
+    assert item.digest == record_digest(item.content)
+    # The same payload with keys in another order is the same record.
+    reordered = {
+        "response": payload["response"],
+        "tools": payload["tools"],
+        "messages": payload["messages"],
+    }
+    assert canonical_json(reordered) == canonical_json(payload)
