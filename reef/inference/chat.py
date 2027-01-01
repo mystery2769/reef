@@ -354,6 +354,23 @@ class TokenNativeChatHandler(HttpInferenceHandler):
                 f"the engine's answer is not usable: {exc}", status=502, is_unusable_answer=True
             ) from exc
 
+    def decode_captured_text(self, captured: CapturedGeneration, tool_parser: object) -> str:
+        """The text of one exact sample: the engine's decoding, or the handler tokenizer's.
+
+        ``tool_parser`` is the parser for this request, or None when no tool call will be read. Engines that
+        return token IDs only decode here. The default skips special tokens, matching ordinary chat replies.
+        """
+        text = captured.text
+        if text is not None:
+            return text
+        self.load_tokenizers()
+        tokenizer = self.decoding_tokenizer
+        with self.decoding_lock:
+            decoded = tokenizer.decode(captured.output_ids, skip_special_tokens=True)
+        if not isinstance(decoded, str):
+            raise ValueError("tokenizer decode must return text")
+        return decoded
+
     def build_stream_response(self, call: ChatCall, captured: CapturedGeneration) -> dict[str, Any]:
         """Parse the completed stream sample with a fresh tool parser; run off the event loop."""
         return self._response_from_capture(call, captured, self._configured_tool_parser(call.request))
@@ -375,12 +392,7 @@ class TokenNativeChatHandler(HttpInferenceHandler):
 
     def _response_from_capture(self, call: ChatCall, captured: CapturedGeneration, tool_parser: Any) -> dict[str, Any]:
         """The OpenAI-shaped response of one exact sample."""
-        text = captured.text
-        if text is None:
-            self.load_tokenizers()
-            tokenizer = self.decoding_tokenizer
-            with self.decoding_lock:
-                text = tokenizer.decode(captured.output_ids, skip_special_tokens=True)
+        text = self.decode_captured_text(captured, tool_parser)
         pre_opened = self.reasoning_is_pre_opened(call.prompt_ids)
         message, parsed_tool_calls = self._assistant_message(text, tool_parser, force_reasoning=pre_opened)
         response_id = f"chatcmpl-{uuid.uuid4().hex}"
